@@ -7,6 +7,7 @@ import {
   PERFIS_LABELS,
   formatBRL,
   formatPercent,
+  parsePtBrNumber,
 } from '../utils/calculations.ts';
 
 interface InputPanelProps {
@@ -59,14 +60,8 @@ function NumericField({
     // Allow digits, comma, dot only
     if (!/^[0-9.,]*$/.test(raw)) return;
     setText(raw);
-    const normalized = raw.replace(/\./g, '').replace(',', '.');
-    // Handle single dot typed as decimal separator
-    const parsed = raw.includes(',')
-      ? parseFloat(normalized)
-      : parseFloat(raw);
-    if (raw === '' || raw === ',' || raw === '.') {
-      onValueChange(0);
-    } else if (Number.isFinite(parsed) && parsed >= 0) {
+    const parsed = parsePtBrNumber(raw);
+    if (parsed !== null) {
       onValueChange(parsed);
     }
   };

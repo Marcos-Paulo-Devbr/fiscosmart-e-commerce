@@ -66,7 +66,7 @@ export const DEFAULT_INPUTS: SimulatorInputs = {
   custoProduto: 58,
   freteEmbalagem: 18.5,
   custoAnuncios: 14,
-  aliquotaImposto: 4,
+  aliquotaImposto: 0,
   metaMargemLiquida: 20,
   simularReforma: false,
 };
@@ -87,6 +87,31 @@ export function formatPercent(value: number, decimals = 1): string {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(value)}%`;
+}
+
+export function parsePtBrNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed === ',' || trimmed === '.') return 0;
+  if (!/^[0-9.,]+$/.test(trimmed)) return null;
+
+  let normalized: string;
+  if (trimmed.includes(',')) {
+    // Rejeita mais de uma vírgula decimal
+    if (trimmed.indexOf(',') !== trimmed.lastIndexOf(',')) return null;
+    normalized = trimmed.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(trimmed)) {
+    // Formato pt-BR com separador de milhar sem vírgula (ex.: "1.000", "48.500", "1.000.000")
+    normalized = trimmed.replace(/\./g, '');
+  } else {
+    // Rejeita múltiplos pontos que não formam grupos válidos de milhar (ex.: "12..34", "1.2.3")
+    const dotCount = (trimmed.match(/\./g) ?? []).length;
+    if (dotCount > 1) return null;
+    normalized = trimmed;
+  }
+
+  const parsed = Number.parseFloat(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return parsed;
 }
 
 function clampNonNegative(value: number): number {
@@ -174,7 +199,7 @@ export function calcularSimulacao(inputs: SimulatorInputs): CalculationResult {
     custoProduto + freteEmbalagem + custoAnuncios + totalTaxasCanal + valorImposto;
   const lucroLiquido = precoVenda - custoTotal;
   const margemLiquida = precoVenda > 0 ? (lucroLiquido / precoVenda) * 100 : 0;
-  const atingiuMeta = precoVenda > 0 && margemLiquida >= metaMargem;
+  const atingiuMeta = precoVenda > 0 && margemLiquida >= metaMargem - 1e-9;
   const diferencaParaMetaPct = margemLiquida - metaMargem;
 
   const denominadorEquilibrio = 1 - (taxaPct + aliquota) / 100;

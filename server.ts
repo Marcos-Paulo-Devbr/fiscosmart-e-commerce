@@ -237,7 +237,7 @@ async function createServer() {
       ) {
         res.status(503).json({
           error:
-            'Chave da API Gemini ausente ou inválida. Verifique a configuração em Settings > Secrets.',
+            'Chave da API Gemini ausente ou inválida. Configure a variável GEMINI_API_KEY no arquivo .env.',
         });
         return;
       }
