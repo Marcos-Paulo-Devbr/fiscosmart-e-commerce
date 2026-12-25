@@ -1,0 +1,6 @@
+{
+  "name": "FiscoSmart E-commerce",
+  "description": "Simulador tributário e de margem (CPF vs. CNPJ) para vendedores de e-commerce no Brasil, com simulação da Reforma Tributária (CBS/IBS) e diagnóstico estratégico com IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
