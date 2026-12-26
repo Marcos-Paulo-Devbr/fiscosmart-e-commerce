@@ -81,7 +81,8 @@ export function FiscalThermometer({
             Termômetro Fiscal CPF vs. MEI
           </h2>
           <p className="text-xs text-gray-400 mt-1">
-            Soma anual (CNPJ + CPF na mesma atividade) frente ao teto de R$ 81.000,00/ano.
+            Soma anual (CNPJ + CPF na mesma atividade) frente ao teto do MEI
+            {' '}(limite legal vigente: R$ 81.000/ano — propostas de aumento em tramitação no Congresso ainda não são lei).
           </p>
         </div>
 

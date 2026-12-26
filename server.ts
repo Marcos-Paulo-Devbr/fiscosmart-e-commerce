@@ -1,10 +1,27 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, {
+  type NextFunction,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import type { CalculationResult, DiagnosticoIA, SimulatorInputs } from './src/types.ts';
-import { PERFIS_LABELS, CANAIS_PRESET, formatBRL, formatPercent } from './src/utils/calculations.ts';
+import type {
+  CalculationResult,
+  CanalVendaId,
+  DiagnosticoIA,
+  PerfilTributario,
+  SimulatorInputs,
+} from './src/types.ts';
+import {
+  PERFIS_LABELS,
+  CANAIS_PRESET,
+  calcularSimulacao,
+  formatBRL,
+  formatPercent,
+} from './src/utils/calculations.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -113,8 +130,201 @@ const RESPONSE_SCHEMA = {
   required: ['veredito', 'precificacao', 'proximosPassos'],
 };
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
+const MAX_JSON_BODY_SIZE = '16kb';
+const MAX_ANNUAL_REVENUE = 100_000_000;
+const MAX_UNIT_VALUE = 1_000_000;
+const MAX_PERCENTAGE = 99;
+
+const AI_RATE_LIMIT_WINDOW_MS = 60_000;
+const AI_RATE_LIMIT_MAX_REQUESTS = 10;
+const AI_RATE_LIMIT_MAX_ENTRIES = 10_000;
+
+const VALID_PERFIS = new Set<PerfilTributario>(['cpf', 'mei', 'simples_me']);
+const VALID_CANAIS = new Set<CanalVendaId>(CANAIS_PRESET.map((c) => c.id));
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function validateSimulatorInputs(
+  raw: unknown
+): { ok: true; inputs: SimulatorInputs } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return {
+      ok: false,
+      error: 'Dados de entrada inválidos. Envie o objeto de simulação completo.',
+    };
+  }
+
+  const perfil = raw.perfil;
+  if (typeof perfil !== 'string' || !VALID_PERFIS.has(perfil as PerfilTributario)) {
+    return {
+      ok: false,
+      error: 'Perfil tributário inválido. Use "cpf", "mei" ou "simples_me".',
+    };
+  }
+
+  const canalId = raw.canalId;
+  if (typeof canalId !== 'string' || !VALID_CANAIS.has(canalId as CanalVendaId)) {
+    return {
+      ok: false,
+      error: 'Canal de venda inválido.',
+    };
+  }
+
+  const numericChecks: Array<{
+    field: keyof SimulatorInputs;
+    label: string;
+    min: number;
+    max: number;
+  }> = [
+    { field: 'faturamentoCnpjAnual', label: 'Faturamento anual no CNPJ', min: 0, max: MAX_ANNUAL_REVENUE },
+    { field: 'rendimentosCpfAnual', label: 'Rendimentos anuais no CPF', min: 0, max: MAX_ANNUAL_REVENUE },
+    { field: 'taxaPercentualCanal', label: 'Comissão do canal (%)', min: 0, max: MAX_PERCENTAGE },
+    { field: 'taxaFixaCanal', label: 'Taxa fixa do canal', min: 0, max: MAX_UNIT_VALUE },
+    { field: 'precoVenda', label: 'Preço de venda', min: 0, max: MAX_UNIT_VALUE },
+    { field: 'custoProduto', label: 'Custo do produto (CMV)', min: 0, max: MAX_UNIT_VALUE },
+    { field: 'freteEmbalagem', label: 'Frete / embalagem', min: 0, max: MAX_UNIT_VALUE },
+    { field: 'custoAnuncios', label: 'Custo de anúncios (Ads)', min: 0, max: MAX_UNIT_VALUE },
+    { field: 'aliquotaImposto', label: 'Alíquota de imposto (%)', min: 0, max: MAX_PERCENTAGE },
+    { field: 'metaMargemLiquida', label: 'Meta de margem líquida (%)', min: 0, max: MAX_PERCENTAGE },
+  ];
+
+  for (const check of numericChecks) {
+    if (!isFiniteInRange(raw[check.field], check.min, check.max)) {
+      return {
+        ok: false,
+        error: `Campo "${check.label}" inválido. Informe um número entre ${check.min} e ${check.max.toLocaleString('pt-BR')}.`,
+      };
+    }
+  }
+
+  if (typeof raw.simularReforma !== 'boolean') {
+    return {
+      ok: false,
+      error: 'Campo "Simular Reforma Tributária" deve ser booleano.',
+    };
+  }
+
+  return {
+    ok: true,
+    inputs: {
+      perfil: perfil as PerfilTributario,
+      canalId: canalId as CanalVendaId,
+      faturamentoCnpjAnual: raw.faturamentoCnpjAnual as number,
+      rendimentosCpfAnual: raw.rendimentosCpfAnual as number,
+      taxaPercentualCanal: raw.taxaPercentualCanal as number,
+      taxaFixaCanal: raw.taxaFixaCanal as number,
+      precoVenda: raw.precoVenda as number,
+      custoProduto: raw.custoProduto as number,
+      freteEmbalagem: raw.freteEmbalagem as number,
+      custoAnuncios: raw.custoAnuncios as number,
+      aliquotaImposto: raw.aliquotaImposto as number,
+      metaMargemLiquida: raw.metaMargemLiquida as number,
+      simularReforma: raw.simularReforma,
+    },
+  };
+}
+
+function isValidDiagnosticoPayload(raw: unknown): raw is Omit<DiagnosticoIA, 'geradoEm'> {
+  if (!isPlainObject(raw)) return false;
+  if (!isPlainObject(raw.veredito) || !isPlainObject(raw.precificacao)) return false;
+  if (!Array.isArray(raw.proximosPassos)) return false;
+
+  const vereditoOk =
+    typeof raw.veredito.classificacao === 'string' &&
+    typeof raw.veredito.titulo === 'string' &&
+    typeof raw.veredito.resumo === 'string' &&
+    typeof raw.veredito.acaoRecomendada === 'string';
+
+  const precificacaoOk =
+    typeof raw.precificacao.titulo === 'string' &&
+    typeof raw.precificacao.analise === 'string' &&
+    typeof raw.precificacao.estrategiaRecomendada === 'string' &&
+    typeof raw.precificacao.pontoAtencao === 'string';
+
+  const validPrioridades = new Set(['Imediata', 'Alta', 'Média']);
+  const passosOk = raw.proximosPassos.every(
+    (step) =>
+      isPlainObject(step) &&
+      typeof step.passo === 'number' &&
+      Number.isInteger(step.passo) &&
+      typeof step.titulo === 'string' &&
+      typeof step.descricao === 'string' &&
+      typeof step.prioridade === 'string' &&
+      validPrioridades.has(step.prioridade)
+  );
+
+  return vereditoOk && precificacaoOk && passosOk;
+}
+
+function createRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  maxEntries: number;
+}): RequestHandler {
+  const buckets = new Map<string, RateLimitBucket>();
+
+  const pruneExpired = (now: number) => {
+    for (const [key, bucket] of buckets) {
+      if (bucket.resetAt <= now) {
+        buckets.delete(key);
+      }
+    }
+  };
+
+  const cleanupTimer = setInterval(() => {
+    pruneExpired(Date.now());
+  }, options.windowMs);
+  cleanupTimer.unref();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+
+    let bucket = buckets.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      if (buckets.size >= options.maxEntries) {
+        pruneExpired(now);
+      }
+      if (buckets.size >= options.maxEntries) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey !== undefined) {
+          buckets.delete(oldestKey);
+        }
+      }
+      bucket = { count: 0, resetAt: now + options.windowMs };
+      buckets.set(ip, bucket);
+    }
+
+    bucket.count += 1;
+
+    const remaining = Math.max(0, options.maxRequests - bucket.count);
+    const resetSeconds = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+
+    res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
+    res.setHeader('X-RateLimit-Remaining', String(remaining));
+    res.setHeader('X-RateLimit-Reset', String(Math.ceil(bucket.resetAt / 1000)));
+
+    if (bucket.count > options.maxRequests) {
+      res.setHeader('Retry-After', String(resetSeconds));
+      res.status(429).json({
+        error: `Muitas solicitações de diagnóstico em pouco tempo. Aguarde ${resetSeconds}s e tente novamente.`,
+      });
+      return;
+    }
+
+    next();
+  };
 }
 
 function buildDiagnosticPrompt(
@@ -167,32 +377,70 @@ function buildDiagnosticPrompt(
 
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.disable('x-powered-by');
 
-  app.post('/api/diagnostic', async (req: Request, res: Response) => {
+  if (process.env.TRUST_PROXY === 'true') {
+    app.set('trust proxy', 1);
+  }
+
+  app.use(express.json({ limit: MAX_JSON_BODY_SIZE }));
+
+  // Trata JSON malformado ou payload acima do limite sem vazar stack trace
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (!err) {
+      next();
+      return;
+    }
+
+    const bodyErr = err as { status?: number; type?: string };
+    if (bodyErr.type === 'entity.too.large' || bodyErr.status === 413) {
+      res.status(413).json({
+        error: 'O tamanho da requisição excede o limite permitido.',
+      });
+      return;
+    }
+
+    if (err instanceof SyntaxError && 'body' in err && bodyErr.status === 400) {
+      res.status(400).json({
+        error: 'Corpo da requisição em JSON inválido.',
+      });
+      return;
+    }
+
+    console.error('Erro inesperado no middleware HTTP:', err);
+    res.status(500).json({
+      error: 'Erro interno no servidor. Tente novamente mais tarde.',
+    });
+  });
+
+  const diagnosticRateLimiter = createRateLimiter({
+    windowMs: AI_RATE_LIMIT_WINDOW_MS,
+    maxRequests: AI_RATE_LIMIT_MAX_REQUESTS,
+    maxEntries: AI_RATE_LIMIT_MAX_ENTRIES,
+  });
+
+  app.post('/api/diagnostic', diagnosticRateLimiter, async (req: Request, res: Response) => {
     try {
-      const { inputs, results } = req.body ?? {};
-
-      if (
-        !inputs ||
-        !results ||
-        !isFiniteNumber(inputs.precoVenda) ||
-        !isFiniteNumber(inputs.faturamentoCnpjAnual) ||
-        !isFiniteNumber(inputs.rendimentosCpfAnual) ||
-        !results.termometro ||
-        !isFiniteNumber(results.lucroLiquido)
-      ) {
+      if (!isPlainObject(req.body)) {
         res.status(400).json({
           error: 'Dados inválidos enviados para análise. Revise os campos do simulador e tente novamente.',
         });
         return;
       }
 
+      const validation = validateSimulatorInputs(req.body.inputs);
+      if (!validation.ok) {
+        res.status(400).json({ error: validation.error });
+        return;
+      }
+
+      // Recalcula no servidor a partir das entradas validadas para evitar manipulação
+      // ou injeção de prompt via campos textuais vindos do cliente.
+      const validatedInputs = validation.inputs;
+      const computedResults = calcularSimulacao(validatedInputs);
+
       const ai = getAiClient();
-      const prompt = buildDiagnosticPrompt(
-        inputs as SimulatorInputs,
-        results as CalculationResult
-      );
+      const prompt = buildDiagnosticPrompt(validatedInputs, computedResults);
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
@@ -214,21 +462,22 @@ async function createServer() {
         throw new Error('O modelo não retornou conteúdo para o diagnóstico.');
       }
 
-      const parsed = JSON.parse(rawText) as Omit<DiagnosticoIA, 'geradoEm'>;
+      const parsed: unknown = JSON.parse(rawText);
+      if (!isValidDiagnosticoPayload(parsed)) {
+        throw new Error('Resposta da IA em formato inesperado.');
+      }
+
       const diagnostico: DiagnosticoIA = {
         veredito: parsed.veredito,
         precificacao: parsed.precificacao,
-        proximosPassos: Array.isArray(parsed.proximosPassos)
-          ? parsed.proximosPassos.slice(0, 3)
-          : [],
+        proximosPassos: parsed.proximosPassos.slice(0, 3),
         geradoEm: new Date().toISOString(),
       };
 
       res.json(diagnostico);
     } catch (error: unknown) {
       console.error('Erro ao gerar diagnóstico Gemini:', error);
-      const message =
-        error instanceof Error ? error.message : 'Erro desconhecido ao consultar a IA.';
+      const message = error instanceof Error ? error.message : '';
 
       if (
         message.includes('API_KEY_INVALID') ||
@@ -251,7 +500,7 @@ async function createServer() {
       }
 
       res.status(500).json({
-        error: `Não foi possível gerar o diagnóstico agora: ${message}`,
+        error: 'Não foi possível gerar o diagnóstico no momento. Tente novamente mais tarde.',
       });
     }
   });

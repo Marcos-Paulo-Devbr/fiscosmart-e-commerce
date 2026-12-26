@@ -15,7 +15,7 @@ Simulador tributário, de precificação e de margem (**CPF vs. CNPJ**) para ven
 
 Muitos vendedores digitais no Brasil começam operando entre **CPF e MEI**, sem visibilidade clara de três riscos que corroem o lucro ou geram autuações:
 
-1. **Somatório de receitas na mesma atividade (CPF + CNPJ):** vender parte no CPF para “não estourar” o limite do MEI pode ultrapassar o teto anual de **R$ 81.000,00**, acionando desenquadramento obrigatório (até +20%, ou **R$ 97.200,00**) ou **exclusão retroativa** com juros e multa acima de 20%.
+1. **Somatório de receitas na mesma atividade (CPF + CNPJ):** vender parte no CPF para “não estourar” o limite do MEI pode ultrapassar o teto anual de **R$ 81.000,00** (limite legal vigente: R$ 81.000/ano — propostas de aumento em tramitação no Congresso ainda não são lei), acionando desenquadramento obrigatório (até +20%, ou **R$ 97.200,00**) ou **exclusão retroativa** com juros e multa acima de 20%.
 2. **Precificação cega em marketplaces:** comissões percentuais, taxas fixas por unidade, frete/embalagem, Ads e impostos frequentemente transformam uma venda aparentemente lucrativa em prejuízo ou margem abaixo da meta.
 3. **Incerteza na transição da Reforma Tributária (LC 214/2025):** falta uma visão simples e separada do cálculo atual para simular a fase de teste (**CBS 0,9% + IBS 0,1% = 1,0%**) e estimar o impacto ilustrativo de um IVA Dual pleno de referência (**26,5%** com aproveitamento de créditos).
 
@@ -56,7 +56,10 @@ flowchart LR
 ```
 
 - **Proteção da `GEMINI_API_KEY`:** a chave é lida **exclusivamente no servidor** ([`server.ts`](server.ts)) via `process.env.GEMINI_API_KEY` (carregada com `dotenv/config`). Ela **não** é referenciada em `src/`, não usa prefixo `VITE_` e não é injetada no `vite.config.ts`.
-- **Integridade dos cálculos:** o prompt enviado ao Gemini instrui explicitamente o modelo a não recalcular valores, atuando apenas na leitura estratégica dos resultados produzidos pelo motor determinístico.
+- **Validação estrita e recálculo no servidor:** a rota `POST /api/diagnostic` valida todos os tipos, enums e faixas numéricas permitidas (receita anual até R$ 100 milhões, valores unitários até R$ 1 milhão e percentuais entre 0% e 99%) com limite de corpo JSON de **`16kb`**. Além disso, recalcula os resultados com `calcularSimulacao` no próprio servidor, impedindo adulteração de números, *prompt injection* e abuso de tokens via campos textuais vindos do cliente.
+- **Rate limiting por IP:** middleware leve em memória (sem dependências extras) limita `POST /api/diagnostic` a **10 requisições por minuto por IP**, com limpeza periódica de entradas expiradas, cabeçalhos padrão (`X-RateLimit-*` e `Retry-After`) e resposta `429` em português. Em produção atrás de proxy reverso, defina `TRUST_PROXY=true` no ambiente.
+- **Respostas de erro sanitizadas:** o cabeçalho `X-Powered-By` é desabilitado, JSONs malformados (`400`) e payloads excessivos (`413`) são tratados de forma segura, e nenhum *stack trace* ou detalhe interno de exceção é exposto na resposta JSON da API (detalhes completos ficam apenas nos logs do servidor).
+- **Integridade dos cálculos e da resposta da IA:** o prompt instrui o Gemini a não recalcular valores e a resposta estruturada é validada no servidor antes de ser enviada ao front-end.
 
 ---
 

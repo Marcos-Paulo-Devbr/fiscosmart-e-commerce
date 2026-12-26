@@ -3,9 +3,15 @@ import { InputPanel } from './components/InputPanel.tsx';
 import { FiscalThermometer } from './components/FiscalThermometer.tsx';
 import { ResultsSummary } from './components/ResultsSummary.tsx';
 import { PriceBreakdown } from './components/PriceBreakdown.tsx';
+import { ChannelComparison } from './components/ChannelComparison.tsx';
 import { TaxReformPanel } from './components/TaxReformPanel.tsx';
 import { AiDiagnosticSection } from './components/AiDiagnosticSection.tsx';
-import type { CanalVendaId, DiagnosticoIA, SimulatorInputs } from './types.ts';
+import type {
+  CanalVendaId,
+  DiagnosticoIA,
+  PerfilTributario,
+  SimulatorInputs,
+} from './types.ts';
 import {
   CANAIS_PRESET,
   DEFAULT_INPUTS,
@@ -14,12 +20,66 @@ import {
 
 const STORAGE_KEY = 'fiscosmart_ecommerce_inputs_v1';
 
+const VALID_PERFIS = new Set<PerfilTributario>(['cpf', 'mei', 'simples_me']);
+const VALID_CANAIS = new Set<CanalVendaId>(CANAIS_PRESET.map((c) => c.id));
+
+function readSavedNumber(raw: unknown, fallback: number, max?: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return fallback;
+  return max !== undefined ? Math.min(max, raw) : raw;
+}
+
 function loadInitialInputs(): SimulatorInputs {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_INPUTS;
-    const parsed = JSON.parse(raw) as Partial<SimulatorInputs>;
-    return { ...DEFAULT_INPUTS, ...parsed };
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return DEFAULT_INPUTS;
+    }
+
+    const data = parsed as Record<string, unknown>;
+    return {
+      perfil:
+        typeof data.perfil === 'string' && VALID_PERFIS.has(data.perfil as PerfilTributario)
+          ? (data.perfil as PerfilTributario)
+          : DEFAULT_INPUTS.perfil,
+      canalId:
+        typeof data.canalId === 'string' && VALID_CANAIS.has(data.canalId as CanalVendaId)
+          ? (data.canalId as CanalVendaId)
+          : DEFAULT_INPUTS.canalId,
+      faturamentoCnpjAnual: readSavedNumber(
+        data.faturamentoCnpjAnual,
+        DEFAULT_INPUTS.faturamentoCnpjAnual
+      ),
+      rendimentosCpfAnual: readSavedNumber(
+        data.rendimentosCpfAnual,
+        DEFAULT_INPUTS.rendimentosCpfAnual
+      ),
+      taxaPercentualCanal: readSavedNumber(
+        data.taxaPercentualCanal,
+        DEFAULT_INPUTS.taxaPercentualCanal,
+        99
+      ),
+      taxaFixaCanal: readSavedNumber(data.taxaFixaCanal, DEFAULT_INPUTS.taxaFixaCanal),
+      precoVenda: readSavedNumber(data.precoVenda, DEFAULT_INPUTS.precoVenda),
+      custoProduto: readSavedNumber(data.custoProduto, DEFAULT_INPUTS.custoProduto),
+      freteEmbalagem: readSavedNumber(data.freteEmbalagem, DEFAULT_INPUTS.freteEmbalagem),
+      custoAnuncios: readSavedNumber(data.custoAnuncios, DEFAULT_INPUTS.custoAnuncios),
+      aliquotaImposto: readSavedNumber(
+        data.aliquotaImposto,
+        DEFAULT_INPUTS.aliquotaImposto,
+        99
+      ),
+      metaMargemLiquida: readSavedNumber(
+        data.metaMargemLiquida,
+        DEFAULT_INPUTS.metaMargemLiquida,
+        99
+      ),
+      simularReforma:
+        typeof data.simularReforma === 'boolean'
+          ? data.simularReforma
+          : DEFAULT_INPUTS.simularReforma,
+    };
   } catch {
     return DEFAULT_INPUTS;
   }
@@ -33,6 +93,10 @@ export default function App() {
 
   useEffect(() => {
     try {
+      if (Object.is(inputs, DEFAULT_INPUTS)) {
+        window.localStorage.removeItem(STORAGE_KEY);
+        return;
+      }
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(inputs));
     } catch {
       // Ignora erro de cota/privacidade no armazenamento local
@@ -60,6 +124,11 @@ export default function App() {
   }, []);
 
   const handleReset = useCallback(() => {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignora erro de privacidade/acesso ao armazenamento local
+    }
     setInputs(DEFAULT_INPUTS);
     setDiagnostico(null);
     setErrorIA(null);
@@ -135,6 +204,12 @@ export default function App() {
               Detalhamento
             </a>
             <a
+              href="#comparativo"
+              className="hover:text-gray-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              Canais
+            </a>
+            <a
               href="#diagnostico"
               className="hover:text-gray-100 transition-colors whitespace-nowrap shrink-0"
             >
@@ -199,6 +274,11 @@ export default function App() {
             />
 
             <PriceBreakdown precoVenda={inputs.precoVenda} results={results} />
+
+            <ChannelComparison
+              inputs={inputs}
+              onSelectCanal={handleSelectCanal}
+            />
 
             {inputs.simularReforma && <TaxReformPanel results={results} />}
           </div>
